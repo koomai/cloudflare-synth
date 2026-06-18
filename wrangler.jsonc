@@ -1,0 +1,58 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "synth",
+	"main": "src/worker/index.ts",
+	"compatibility_date": "2026-06-17",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"observability": {
+		"enabled": true
+	},
+	"assets": {
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*",
+			"/ws/*"
+		]
+	},
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "SYNTHESIS_RUN",
+				"class_name": "SynthesisRun"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"SynthesisRun"
+			]
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "synth-db",
+			// Provisioned automatically by the Deploy button (it injects the real id here).
+			// For a manual deploy: run `wrangler d1 create synth-db` and paste the id.
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "BLOBS",
+			"bucket_name": "synth-artifacts"
+		}
+	],
+	// Workers AI binding — routes @cf/* and third-party (Unified Billing) models through AI Gateway,
+	// authenticated by the account (no token). `remote: true` lets `wrangler dev` use the real service.
+	"ai": {
+		"binding": "AI",
+		"remote": true
+	}
+}

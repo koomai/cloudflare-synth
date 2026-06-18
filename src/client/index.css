@@ -1,0 +1,104 @@
+@import "tailwindcss";
+@import "@cloudflare/kumo/styles/theme-kumo";
+@import "@cloudflare/kumo/styles/tailwind";
+
+/* Let Tailwind generate the utility classes that Kumo's compiled components rely on. */
+@source "../../node_modules/@cloudflare/kumo/dist";
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  background: var(--color-kumo-base, #fff);
+  color: var(--color-kumo-default, #1d1d1f);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+}
+
+/* Markdown body styling for panel responses + fused output. */
+.md > :first-child {
+  margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
+}
+.md h1 {
+  font-size: 1.5rem;
+  line-height: 2rem;
+  font-weight: 600;
+  margin: 1.25rem 0 0.5rem;
+}
+.md h2 {
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+  font-weight: 600;
+  margin: 1.25rem 0 0.5rem;
+}
+.md h3 {
+  font-size: 1.05rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  margin: 1rem 0 0.5rem;
+}
+.md p {
+  margin: 0.625rem 0;
+  line-height: 1.6;
+}
+.md ul,
+.md ol {
+  margin: 0.625rem 0;
+  padding-left: 1.4rem;
+}
+.md li {
+  margin: 0.25rem 0;
+  line-height: 1.55;
+}
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.3rem;
+}
+.md pre {
+  background: color-mix(in oklab, currentColor 6%, transparent);
+  padding: 0.85rem 1rem;
+  border-radius: 0.6rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.md pre code {
+  background: none;
+  padding: 0;
+}
+.md table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+  font-size: 0.9rem;
+}
+.md th,
+.md td {
+  border: 1px solid color-mix(in oklab, currentColor 15%, transparent);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+.md blockquote {
+  border-left: 3px solid color-mix(in oklab, currentColor 20%, transparent);
+  margin: 0.75rem 0;
+  padding-left: 0.9rem;
+  color: color-mix(in oklab, currentColor 70%, transparent);
+}
+.md a {
+  color: var(--color-kumo-blue-600, #2c7cb0);
+  text-decoration: underline;
+}

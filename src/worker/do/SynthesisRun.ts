@@ -1,0 +1,402 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../env";
+import {
+  type ClientMessage,
+  type ServerMessage,
+  type RunConfig,
+  type RunStep,
+  type PanelState,
+  type AnalysisData,
+  type AnalysisCounts,
+  type SnapshotPanel,
+  type LiveSnapshot,
+  MIN_PANELISTS,
+  MAX_PANELISTS,
+  MAX_PROMPT_CHARS,
+} from "../../shared/protocol";
+import { streamChat, completeChat, withRetry, isTransient } from "../lib/gateway";
+import { displayName } from "../lib/models";
+import { panelMessages, judgeMessages, synthesiserMessages, type PanelResult } from "../lib/prompts";
+import { parseAnalysis, countsOf, EMPTY_ANALYSIS } from "../lib/schema";
+import { persistRun, persistRunStart, discardRun } from "../lib/persist";
+
+// Fast, always-available Workers AI model for generating the short sidebar title.
+// Independent of the run's preset so budget runs never need a slow/rate-limited judge for this.
+const TITLE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+/**
+ * Validate + normalise a client-sent run config before any model egress. Each panelist is a billed
+ * model call, so this is the cost/abuse rail: it caps the fan-out, requires a real prompt and
+ * judge/synthesiser, and dedupes panel ids. Throws a user-facing Error on anything unusable.
+ */
+function validateConfig(raw: RunConfig): RunConfig {
+  const prompt = typeof raw?.prompt === "string" ? raw.prompt.trim() : "";
+  if (!prompt) throw new Error("Prompt is required.");
+
+  const panelModels = Array.isArray(raw?.panelModels)
+    ? [...new Set(raw.panelModels.filter((m): m is string => typeof m === "string" && m.length > 0))]
+    : [];
+  if (panelModels.length < MIN_PANELISTS) {
+    throw new Error(`Select at least ${MIN_PANELISTS} panel models.`);
+  }
+  if (panelModels.length > MAX_PANELISTS) {
+    throw new Error(`Too many panel models (max ${MAX_PANELISTS}).`);
+  }
+
+  const judgeModel = typeof raw?.judgeModel === "string" ? raw.judgeModel : "";
+  const synthesiserModel = typeof raw?.synthesiserModel === "string" ? raw.synthesiserModel : "";
+  if (!judgeModel || !synthesiserModel) {
+    throw new Error("Judge and synthesiser models are required.");
+  }
+
+  const preset = raw?.preset === "quality" || raw?.preset === "budget" ? raw.preset : "custom";
+
+  return {
+    prompt: prompt.slice(0, MAX_PROMPT_CHARS),
+    panelModels,
+    judgeModel,
+    synthesiserModel,
+    webSearch: !!raw?.webSearch,
+    preset,
+  };
+}
+
+/**
+ * One Durable Object per synthesis run. Owns the live state, the WebSocket hub (hibernatable),
+ * and drives the fan-out -> judge -> synthesise pipeline, broadcasting progress as it goes.
+ *
+ * The DO keeps a folded snapshot of the whole run in memory (it stays alive while the pipeline
+ * promise is in-flight), so a client that navigates away and reconnects mid-run gets the current
+ * state replayed and then continues receiving live deltas.
+ */
+export class SynthesisRun extends DurableObject<Env> {
+  private started = false;
+  private done = 0;
+  private total = 0;
+  // The client-minted run id (the DO's idFromName key). Used for persistence + metadata so the
+  // stored id matches what the client uses to reconnect — NOT ctx.id (the hashed DO id).
+  private clientRunId = "";
+
+  // ---- Live snapshot state (for reconnecting clients) ----
+  private liveConfig?: RunConfig;
+  private step: RunStep = "sources";
+  private phase: "running" | "complete" | "error" = "running";
+  private panels = new Map<string, SnapshotPanel>();
+  private order: string[] = [];
+  private analysis?: AnalysisData;
+  private counts?: AnalysisCounts;
+  private synthesisText = "";
+  private synthesiserModel?: string;
+  private errorMsg?: string;
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected WebSocket", { status: 426 });
+    }
+    // The run id is the last path segment (/ws/:runId) — the name used in idFromName.
+    const seg = new URL(request.url).pathname.split("/").pop();
+    if (seg) this.clientRunId = decodeURIComponent(seg);
+    const pair = new WebSocketPair();
+    // Hibernatable: the in-flight pipeline fetch keeps the DO awake during a run; once the run
+    // is done the DO can hibernate while the user keeps the tab open.
+    this.ctx.acceptWebSocket(pair[1]);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    let msg: ClientMessage;
+    try {
+      msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
+    } catch {
+      return;
+    }
+    if (msg.t === "start") {
+      if (!this.started) {
+        let config: RunConfig;
+        try {
+          config = validateConfig(msg.config);
+        } catch (e) {
+          // Reject before anything is started or billed; the run never goes live.
+          this.send(ws, { t: "run.error", error: String((e as Error)?.message ?? e) });
+          return;
+        }
+        this.started = true;
+        // waitUntil keeps the DO (and its in-memory snapshot) alive for the whole run even after
+        // every WebSocket disconnects — so the run keeps going and a reconnecting client can resume.
+        this.ctx.waitUntil(
+          this.runSynthesis(config).catch((e) => this.fail(String((e as Error)?.message ?? e))),
+        );
+      } else {
+        // A second "start" on an already-running DO is treated as a resubscribe.
+        this.sendSnapshot(ws);
+      }
+    } else if (msg.t === "subscribe") {
+      if (this.started) this.sendSnapshot(ws);
+      else this.send(ws, { t: "run.notlive" });
+    } else if (msg.t === "ping") {
+      // keep-alive
+    } else {
+      // Exhaustiveness: adding a ClientMessage variant without handling it is a compile error.
+      const _exhaustive: never = msg;
+      return _exhaustive;
+    }
+  }
+
+  // ---- WebSocket helpers ----
+  private send(ws: WebSocket, m: ServerMessage) {
+    try {
+      ws.send(JSON.stringify(m));
+    } catch {
+      /* socket gone */
+    }
+  }
+
+  private broadcast(m: ServerMessage) {
+    const s = JSON.stringify(m);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(s);
+      } catch {
+        /* socket gone */
+      }
+    }
+  }
+
+  private snapshot(): LiveSnapshot {
+    return {
+      config: this.liveConfig!,
+      step: this.step,
+      phase: this.phase,
+      panels: this.order.map((id) => this.panels.get(id)!).filter(Boolean),
+      done: this.done,
+      total: this.total,
+      analysis: this.analysis,
+      counts: this.counts,
+      synthesis: this.synthesisText,
+      synthesiserModel: this.synthesiserModel,
+      error: this.errorMsg,
+    };
+  }
+
+  private sendSnapshot(ws: WebSocket) {
+    if (!this.liveConfig) {
+      this.send(ws, { t: "run.notlive" });
+      return;
+    }
+    this.send(ws, { t: "run.snapshot", snapshot: this.snapshot() });
+  }
+
+  private setStep(step: RunStep) {
+    this.step = step;
+    this.broadcast({ t: "run.step", step });
+  }
+
+  private setPanel(model: string, patch: Partial<SnapshotPanel>) {
+    const existing =
+      this.panels.get(model) ??
+      ({ model, label: displayName(model), state: "waiting", text: "", preview: "" } as SnapshotPanel);
+    const next = { ...existing, ...patch };
+    this.panels.set(model, next);
+    if (!this.order.includes(model)) this.order.push(model);
+    return next;
+  }
+
+  private fail(error: string) {
+    this.phase = "error";
+    this.errorMsg = error;
+    this.broadcast({ t: "run.error", error });
+    this.setStep("error");
+    void discardRun(this.env, this.clientRunId || this.ctx.id.toString());
+  }
+
+  private async runSynthesis(config: RunConfig) {
+    const startedAt = Date.now();
+    const runId = this.clientRunId || this.ctx.id.toString();
+    this.liveConfig = config;
+    this.total = config.panelModels.length;
+    this.done = 0;
+    this.phase = "running";
+
+    // Record a placeholder row so the run shows in the history sidebar while in-flight.
+    await persistRunStart(this.env, runId, config, startedAt);
+
+    // ---- Stage 1: parallel fan-out ----
+    this.setStep("sources");
+    for (const model of config.panelModels) {
+      this.setPanel(model, { state: "waiting" });
+      this.broadcast({ t: "panel.status", model, state: "waiting", done: 0, total: this.total });
+    }
+
+    const settled = await Promise.allSettled(
+      config.panelModels.map((m) => this.runPanel(m, config.prompt)),
+    );
+    const ok: PanelResult[] = settled
+      .filter((r): r is PromiseFulfilledResult<PanelResult> => r.status === "fulfilled")
+      .map((r) => r.value);
+
+    if (ok.length < MIN_PANELISTS) {
+      this.fail(`Only ${ok.length} of ${this.total} models succeeded (need at least ${MIN_PANELISTS}).`);
+      return;
+    }
+
+    // ---- Stage 2: judge (structured, non-streamed) ----
+    this.setStep("analysis");
+    const analysis = await this.runJudge(config, ok);
+    this.analysis = analysis;
+    this.counts = countsOf(analysis);
+    this.broadcast({ t: "analysis.ready", counts: this.counts, analysis });
+
+    // ---- Stage 3: synthesiser (streamed, retried on transient failures — same model, no swap) ----
+    this.setStep("result");
+    // Generate the short title in parallel; it's hidden behind the synthesiser's latency.
+    const titlePromise = this.makeTitle(config);
+    const msgs = synthesiserMessages(config.prompt, ok, JSON.stringify(analysis));
+    const model = config.synthesiserModel;
+    this.synthesiserModel = model;
+    const MAX_ATTEMPTS = 3;
+    let synthesis = "";
+    let succeeded = false;
+    let lastErr: unknown;
+
+    for (let attemptN = 0; attemptN < MAX_ATTEMPTS; attemptN++) {
+      synthesis = "";
+      this.synthesisText = "";
+      // Re-broadcasting synthesis.start resets the result card if a retry restarts the stream.
+      this.broadcast({ t: "synthesis.start", model });
+      try {
+        for await (const chunk of streamChat(this.env, model, msgs, { maxTokens: 8192 })) {
+          synthesis += chunk;
+          this.synthesisText = synthesis;
+          this.broadcast({ t: "synthesis.delta", text: chunk });
+        }
+        succeeded = true;
+        break;
+      } catch (e) {
+        lastErr = e;
+        // Permanent error (bad request) or out of retries → give up; never swap the chosen model.
+        if (!isTransient(e) || attemptN === MAX_ATTEMPTS - 1) break;
+        await new Promise((r) => setTimeout(r, 300 * (attemptN + 1)));
+      }
+    }
+
+    if (!succeeded) {
+      this.fail(`Synthesiser failed: ${String((lastErr as Error)?.message ?? lastErr)}`);
+      return;
+    }
+
+    const title = await titlePromise;
+    const saved = await persistRun(this.env, runId, config, ok, analysis, synthesis, startedAt, title);
+    if (!saved) {
+      // The result already streamed to any live client, but it isn't in history. Drop the
+      // placeholder row from persistRunStart so it doesn't linger in the sidebar as "running".
+      console.error("persistRun failed; discarding stale run row", runId);
+      void discardRun(this.env, runId);
+    }
+    this.phase = "complete";
+    this.broadcast({ t: "run.complete", synthesiserModel: model });
+    this.setStep("complete");
+  }
+
+  /** Ask a fast model for a 2–5 word sidebar title. Best-effort; empty on failure. */
+  private async makeTitle(config: RunConfig): Promise<string> {
+    try {
+      const raw = await completeChat(
+        this.env,
+        TITLE_MODEL,
+        [
+          { role: "system", content: "You write extremely short, descriptive titles." },
+          {
+            role: "user",
+            content:
+              "In 2 to 5 words, write a concise Title Case topic label for this request. " +
+              "Reply with ONLY the title — no quotes, no trailing punctuation.\n\n" +
+              config.prompt,
+          },
+        ],
+        { maxTokens: 24 },
+      );
+      return raw
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => l.length > 0)
+        ?.replace(/^["'`]+|["'`.]+$/g, "")
+        .slice(0, 60)
+        .trim() ?? "";
+    } catch {
+      return "";
+    }
+  }
+
+  private async runPanel(model: string, prompt: string): Promise<PanelResult> {
+    const label = displayName(model);
+    const t0 = Date.now();
+    this.setPanel(model, { state: "thinking" });
+    this.broadcast({ t: "panel.status", model, state: "thinking", done: this.done, total: this.total });
+
+    let text = "";
+    let first = true;
+    try {
+      for await (const chunk of streamChat(this.env, model, panelMessages(prompt), { maxTokens: 4096 })) {
+        if (first) {
+          first = false;
+          this.setPanel(model, { state: "generating" });
+          this.broadcast({ t: "panel.status", model, state: "generating", done: this.done, total: this.total });
+        }
+        text += chunk;
+        this.setPanel(model, { text });
+        this.broadcast({ t: "panel.delta", model, text: chunk });
+      }
+    } catch (e) {
+      const error = String((e as Error)?.message ?? e);
+      this.setPanel(model, { state: "failed", error });
+      this.broadcast({ t: "panel.failed", model, error });
+      throw e;
+    }
+
+    if (!text.trim()) {
+      this.setPanel(model, { state: "failed", error: "Empty response" });
+      this.broadcast({ t: "panel.failed", model, error: "Empty response" });
+      throw new Error("empty response");
+    }
+
+    this.done++;
+    const latencyMs = Date.now() - t0;
+    const preview = text.slice(0, 240);
+    this.setPanel(model, { state: "complete", preview, latencyMs });
+    this.broadcast({ t: "panel.status", model, state: "complete", done: this.done, total: this.total });
+    this.broadcast({ t: "panel.complete", model, preview, latencyMs });
+    return { model, label, text };
+  }
+
+  private async runJudge(config: RunConfig, panel: PanelResult[]): Promise<AnalysisData> {
+    const msgs = judgeMessages(config.prompt, panel);
+    const model = config.judgeModel;
+    // response_format json_object is reliable on OpenAI unified models; rely on the prompt elsewhere.
+    const json = model.startsWith("openai/");
+    try {
+      // Retry the chosen judge on transient failures (no model swap). Generous token budget:
+      // the analysis JSON is long, and a verbose judge (e.g. kimi) truncates at 4096 → unparseable.
+      const raw = await withRetry(() => completeChat(this.env, model, msgs, { maxTokens: 8192, json }), 2);
+      let parsed = parseAnalysis(raw);
+      if (!parsed) {
+        // One repair retry on the same model.
+        const repaired = await completeChat(
+          this.env,
+          model,
+          [
+            ...msgs,
+            { role: "assistant", content: raw.slice(0, 2000) },
+            { role: "user", content: "That was not valid JSON. Reply with ONLY the JSON object, nothing else." },
+          ],
+          { maxTokens: 8192, json },
+        );
+        parsed = parseAnalysis(repaired);
+      }
+      if (parsed) return parsed;
+    } catch (e) {
+      console.error("judge failed", e);
+    }
+    // Degrade gracefully — the synthesiser still runs, just without structured analysis cards.
+    return EMPTY_ANALYSIS;
+  }
+}
