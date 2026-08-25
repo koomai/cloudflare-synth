@@ -19,13 +19,13 @@ import { SynthesisCard } from "./SynthesisCard";
 import { AvatarStack } from "./Avatars";
 import type { RunStep } from "../../shared/protocol";
 
-const STEP_RANK: Record<RunStep, number> = {
+const STEP_RANK = {
   sources: 1,
   analysis: 2,
   result: 3,
   complete: 3,
   error: 3,
-};
+} satisfies Record<RunStep, number>;
 
 function StepHeader({ n, label }: { n: number; label: string }) {
   return (

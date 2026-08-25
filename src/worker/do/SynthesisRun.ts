@@ -1,11 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import type { Env } from "../env";
 import {
   type ClientMessage,
   type ServerMessage,
   type RunConfig,
   type RunStep,
-  type PanelState,
   type AnalysisData,
   type AnalysisCounts,
   type SnapshotPanel,
@@ -14,7 +14,7 @@ import {
   MAX_PANELISTS,
   MAX_PROMPT_CHARS,
 } from "../../shared/protocol";
-import { streamChat, completeChat, withRetry, isTransient } from "../lib/gateway";
+import { streamChat, completeChat, withRetry, isTransient, errorMessage } from "../lib/gateway";
 import { displayName } from "../lib/models";
 import { panelMessages, judgeMessages, synthesiserMessages, type PanelResult } from "../lib/prompts";
 import { parseAnalysis, countsOf, EMPTY_ANALYSIS } from "../lib/schema";
@@ -30,12 +30,10 @@ const TITLE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
  * judge/synthesiser, and dedupes panel ids. Throws a user-facing Error on anything unusable.
  */
 function validateConfig(raw: RunConfig): RunConfig {
-  const prompt = typeof raw?.prompt === "string" ? raw.prompt.trim() : "";
+  const prompt = raw.prompt.trim();
   if (!prompt) throw new Error("Prompt is required.");
 
-  const panelModels = Array.isArray(raw?.panelModels)
-    ? [...new Set(raw.panelModels.filter((m): m is string => typeof m === "string" && m.length > 0))]
-    : [];
+  const panelModels = [...new Set(raw.panelModels.filter((m) => m.length > 0))];
   if (panelModels.length < MIN_PANELISTS) {
     throw new Error(`Select at least ${MIN_PANELISTS} panel models.`);
   }
@@ -43,23 +41,37 @@ function validateConfig(raw: RunConfig): RunConfig {
     throw new Error(`Too many panel models (max ${MAX_PANELISTS}).`);
   }
 
-  const judgeModel = typeof raw?.judgeModel === "string" ? raw.judgeModel : "";
-  const synthesiserModel = typeof raw?.synthesiserModel === "string" ? raw.synthesiserModel : "";
+  const { judgeModel, synthesiserModel, webSearch, preset } = raw;
   if (!judgeModel || !synthesiserModel) {
     throw new Error("Judge and synthesiser models are required.");
   }
-
-  const preset = raw?.preset === "quality" || raw?.preset === "budget" ? raw.preset : "custom";
 
   return {
     prompt: prompt.slice(0, MAX_PROMPT_CHARS),
     panelModels,
     judgeModel,
     synthesiserModel,
-    webSearch: !!raw?.webSearch,
+    webSearch,
     preset,
   };
 }
+
+// Wire-shape decoding only; each field falls back to its empty value so validateConfig owns the
+// user-facing error messages.
+const RunConfigSchema = z.object({
+  prompt: z.string().catch(""),
+  panelModels: z.array(z.string().catch("")).catch([]),
+  judgeModel: z.string().catch(""),
+  synthesiserModel: z.string().catch(""),
+  webSearch: z.boolean().catch(false),
+  preset: z.enum(["quality", "budget", "custom"]).catch("custom"),
+});
+
+const ClientMessageSchema = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("start"), config: RunConfigSchema }),
+  z.object({ t: z.literal("subscribe") }),
+  z.object({ t: z.literal("ping") }),
+]);
 
 /**
  * One Durable Object per synthesis run. Owns the live state, the WebSocket hub (hibernatable),
@@ -104,12 +116,15 @@ export class SynthesisRun extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    let msg: ClientMessage;
+    let frame: unknown;
     try {
-      msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
+      frame = JSON.parse(raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : raw);
     } catch {
       return;
     }
+    const decoded = ClientMessageSchema.safeParse(frame);
+    if (!decoded.success) return;
+    const msg: ClientMessage = decoded.data;
     if (msg.t === "start") {
       if (!this.started) {
         let config: RunConfig;
@@ -117,15 +132,13 @@ export class SynthesisRun extends DurableObject<Env> {
           config = validateConfig(msg.config);
         } catch (e) {
           // Reject before anything is started or billed; the run never goes live.
-          this.send(ws, { t: "run.error", error: String((e as Error)?.message ?? e) });
+          this.send(ws, { t: "run.error", error: errorMessage(e) });
           return;
         }
         this.started = true;
         // waitUntil keeps the DO (and its in-memory snapshot) alive for the whole run even after
         // every WebSocket disconnects — so the run keeps going and a reconnecting client can resume.
-        this.ctx.waitUntil(
-          this.runSynthesis(config).catch((e) => this.fail(String((e as Error)?.message ?? e))),
-        );
+        this.ctx.waitUntil(this.runSynthesis(config).catch((e) => this.fail(errorMessage(e))));
       } else {
         // A second "start" on an already-running DO is treated as a resubscribe.
         this.sendSnapshot(ws);
@@ -192,9 +205,13 @@ export class SynthesisRun extends DurableObject<Env> {
   }
 
   private setPanel(model: string, patch: Partial<SnapshotPanel>) {
-    const existing =
-      this.panels.get(model) ??
-      ({ model, label: displayName(model), state: "waiting", text: "", preview: "" } as SnapshotPanel);
+    const existing: SnapshotPanel = this.panels.get(model) ?? {
+      model,
+      label: displayName(model),
+      state: "waiting",
+      text: "",
+      preview: "",
+    };
     const next = { ...existing, ...patch };
     this.panels.set(model, next);
     if (!this.order.includes(model)) this.order.push(model);
@@ -280,7 +297,7 @@ export class SynthesisRun extends DurableObject<Env> {
     }
 
     if (!succeeded) {
-      this.fail(`Synthesiser failed: ${String((lastErr as Error)?.message ?? lastErr)}`);
+      this.fail(`Synthesiser failed: ${errorMessage(lastErr)}`);
       return;
     }
 
@@ -347,7 +364,7 @@ export class SynthesisRun extends DurableObject<Env> {
         this.broadcast({ t: "panel.delta", model, text: chunk });
       }
     } catch (e) {
-      const error = String((e as Error)?.message ?? e);
+      const error = errorMessage(e);
       this.setPanel(model, { state: "failed", error });
       this.broadcast({ t: "panel.failed", model, error });
       throw e;

@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { useRoute } from "wouter";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { Sparkle } from "@phosphor-icons/react";
-import { fetchCatalog, type Presets } from "./lib/api";
+import { fetchCatalog } from "./lib/api";
 import { useSynthesis } from "./lib/store";
 import { NewSynthesis } from "./components/NewSynthesis";
 import { RunView } from "./components/RunView";
+import type { Presets } from "../shared/protocol";
 import { Sidebar } from "./components/Sidebar";
 import type { CatalogModel } from "../shared/protocol";
 

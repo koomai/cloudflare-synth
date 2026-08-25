@@ -2,28 +2,28 @@
 // curated list of third-party Unified-Billing models, so the picker shows both @cf/ models
 // and external providers (OpenAI, Anthropic, Google, etc.).
 
-import type { CatalogModel, RunConfig } from "../../shared/protocol";
+import type { CatalogModel, Presets } from "../../shared/protocol";
 import type { GatewayEnv } from "./gateway";
 
-const PROVIDER_LABELS: Record<string, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google",
-  xai: "xAI",
-  deepseek: "DeepSeek",
-  minimax: "MiniMax",
-  alibaba: "Alibaba",
-  meta: "Meta",
-  mistral: "Mistral",
-  mistralai: "Mistral",
-  qwen: "Qwen",
-  "deepseek-ai": "DeepSeek",
-  moonshotai: "Moonshot",
-  "zai-org": "Z.AI",
-  nvidia: "NVIDIA",
-  ibm: "IBM",
-  "ibm-granite": "IBM",
-};
+const PROVIDER_LABELS = new Map([
+  ["openai", "OpenAI"],
+  ["anthropic", "Anthropic"],
+  ["google", "Google"],
+  ["xai", "xAI"],
+  ["deepseek", "DeepSeek"],
+  ["minimax", "MiniMax"],
+  ["alibaba", "Alibaba"],
+  ["meta", "Meta"],
+  ["mistral", "Mistral"],
+  ["mistralai", "Mistral"],
+  ["qwen", "Qwen"],
+  ["deepseek-ai", "DeepSeek"],
+  ["moonshotai", "Moonshot"],
+  ["zai-org", "Z.AI"],
+  ["nvidia", "NVIDIA"],
+  ["ibm", "IBM"],
+  ["ibm-granite", "IBM"],
+]);
 
 /** Curated third-party models available via Unified Billing (verified against the gateway catalog). */
 const THIRD_PARTY: CatalogModel[] = [
@@ -44,11 +44,11 @@ const THIRD_PARTY: CatalogModel[] = [
   { id: "alibaba/qwen3-max", name: "Qwen3 Max", provider: "Alibaba", billing: "unified" },
 ];
 
-function prettyWorkersAiName(id: string): { name: string; provider: string } {
+function prettyWorkersAiName(id: string) {
   // "@cf/meta/llama-3.3-70b-instruct-fp8-fast" -> provider Meta, name "Llama 3.3 70B …"
   const rest = id.replace(/^@cf\//, "");
   const [author = rest, ...modelParts] = rest.split("/");
-  const provider = PROVIDER_LABELS[author] ?? author;
+  const provider = PROVIDER_LABELS.get(author) ?? author;
   let name = modelParts.join("/");
   name = name
     .replace(/-instruct.*/i, "")
@@ -68,7 +68,7 @@ async function fetchWorkersAiModels(env: GatewayEnv): Promise<CatalogModel[]> {
     const models = await env.AI.models({ task: "Text Generation", per_page: 100 });
     return (models ?? [])
       .map((m) => m.name)
-      .filter((id): id is string => typeof id === "string" && id.startsWith("@cf/"))
+      .filter((id) => id.startsWith("@cf/"))
       .filter((id) => !EXCLUDED_MODELS.test(id))
       .map((id) => {
         const { name, provider } = prettyWorkersAiName(id);
@@ -108,7 +108,7 @@ export async function getCatalog(env: GatewayEnv): Promise<CatalogModel[]> {
 }
 
 /** Preset model selections. "Quality" leans on frontier external models; "Budget" on Workers AI. */
-export const PRESETS: Record<"quality" | "budget", Omit<RunConfig, "prompt" | "webSearch" | "preset">> = {
+export const PRESETS: Presets = {
   quality: {
     panelModels: ["openai/gpt-5.5", "google/gemini-3.1-pro", "anthropic/claude-opus-4.8"],
     judgeModel: "openai/gpt-5.5",

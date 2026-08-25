@@ -24,7 +24,7 @@ function RunRow({ run }: { run: RunSummary }) {
   useEffect(() => {
     if (!menuOpen) return;
     const onDoc = (e: MouseEvent) => {
-      if (rowRef.current && !rowRef.current.contains(e.target as Node)) setMenuOpen(false);
+      if (rowRef.current && e.target instanceof Node && !rowRef.current.contains(e.target)) setMenuOpen(false);
     };
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
@@ -43,7 +43,7 @@ function RunRow({ run }: { run: RunSummary }) {
           defaultValue={run.title || run.promptPreview}
           onBlur={(e) => commitRename(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitRename((e.target as HTMLInputElement).value);
+            if (e.key === "Enter") commitRename(e.currentTarget.value);
             if (e.key === "Escape") setEditing(false);
           }}
           className="w-full rounded-lg border border-kumo-line bg-kumo-base px-2 py-1.5 text-sm outline-none focus:border-kumo-link"

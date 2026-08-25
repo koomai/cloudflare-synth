@@ -4,10 +4,11 @@ import { Globe, ArrowUp, X } from "@phosphor-icons/react";
 import { ModelPicker } from "./ModelPicker";
 import { ProviderDot } from "./Avatars";
 import { useSynthesis } from "../lib/store";
-import type { Presets } from "../lib/api";
-import type { CatalogModel, RunConfig } from "../../shared/protocol";
+import type { CatalogModel, Presets, RunConfig } from "../../shared/protocol";
 
-type Preset = "quality" | "budget" | "custom";
+const PRESET_VALUES = ["quality", "budget", "custom"] as const;
+type Preset = (typeof PRESET_VALUES)[number];
+const isPreset = (value: string): value is Preset => PRESET_VALUES.some((p) => p === value);
 
 interface Selection {
   panel: string[];
@@ -75,7 +76,9 @@ export function NewSynthesis({ catalog, presets }: { catalog: CatalogModel[]; pr
             variant="segmented"
             size="sm"
             value={preset}
-            onValueChange={(p) => setPreset(p as Preset)}
+            onValueChange={(p) => {
+              if (isPreset(p)) setPreset(p);
+            }}
             tabs={[
               { value: "quality", label: "Quality" },
               { value: "budget", label: "Budget (Workers AI)" },

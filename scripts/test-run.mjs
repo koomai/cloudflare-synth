@@ -59,7 +59,7 @@ const done = new Promise((resolve, reject) => {
         break;
     }
   });
-  ws.addEventListener("error", (e) => { clearTimeout(timeout); reject(new Error("ws error")); });
+  ws.addEventListener("error", () => { clearTimeout(timeout); reject(new Error("ws error")); });
 });
 
 await done;

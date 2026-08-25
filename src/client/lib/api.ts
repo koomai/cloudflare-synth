@@ -1,9 +1,4 @@
-import type { CatalogModel, RunConfig, RunSnapshot, RunSummary } from "../../shared/protocol";
-
-export interface Presets {
-  quality: Omit<RunConfig, "prompt" | "webSearch" | "preset">;
-  budget: Omit<RunConfig, "prompt" | "webSearch" | "preset">;
-}
+import type { CatalogModel, Presets, RunSnapshot, RunSummary } from "../../shared/protocol";
 
 export async function fetchCatalog(): Promise<{ models: CatalogModel[]; presets: Presets }> {
   const res = await fetch("/api/models");
@@ -14,15 +9,15 @@ export async function fetchCatalog(): Promise<{ models: CatalogModel[]; presets:
 export async function createRun(): Promise<string> {
   const res = await fetch("/api/runs", { method: "POST" });
   if (!res.ok) throw new Error(`Failed to create run (${res.status})`);
-  const { runId } = (await res.json()) as { runId: string };
-  return runId;
+  const body: { runId: string } = await res.json();
+  return body.runId;
 }
 
 export async function fetchHistory(): Promise<RunSummary[]> {
   const res = await fetch("/api/runs");
   if (!res.ok) throw new Error(`Failed to load history (${res.status})`);
-  const { runs } = (await res.json()) as { runs: RunSummary[] };
-  return runs;
+  const body: { runs: RunSummary[] } = await res.json();
+  return body.runs;
 }
 
 export async function fetchRun(runId: string): Promise<RunSnapshot> {

@@ -53,16 +53,24 @@ function needsCompletionTokens(model: string) {
   return COMPLETION_TOKENS_MODELS.test(model);
 }
 
+type ChatInputs = {
+  stream: true;
+  messages: ChatMessage[];
+  system?: string;
+  max_tokens?: number;
+  max_completion_tokens?: number;
+  temperature?: number;
+  response_format?: { type: "json_object" };
+};
+
 /** Build the chat-completions input body with provider-correct token params. */
-function buildInputs(model: string, messages: ChatMessage[], opts: GenOptions): Record<string, unknown> {
-  const inputs: Record<string, unknown> = { stream: true };
+function buildInputs(model: string, messages: ChatMessage[], opts: GenOptions): ChatInputs {
+  const inputs: ChatInputs = { stream: true, messages };
   if (isAnthropic(model)) {
     // Anthropic rejects a `system` role in messages — pass the system prompt separately.
     const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-    inputs.messages = messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content }));
+    inputs.messages = messages.filter((m) => m.role !== "system");
     if (system) inputs.system = system;
-  } else {
-    inputs.messages = messages;
   }
   const budget = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   if (isGoogle(model)) {
@@ -181,10 +189,11 @@ export async function* streamChat(
   messages: ChatMessage[],
   opts: GenOptions = {},
 ): AsyncGenerator<string, void, unknown> {
-  const res = (await env.AI.run(model, buildInputs(model, messages, opts), {
+  const res: unknown = await env.AI.run(model, buildInputs(model, messages, opts), {
     returnRawResponse: true,
     signal: opts.signal,
-  })) as unknown as Response;
+  });
+  if (!(res instanceof Response)) throw new Error("AI binding did not return a raw Response");
 
   if (!res.ok || !res.body) {
     throw new Error(await readError(res));
@@ -247,8 +256,14 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * Is this error worth retrying? Transient = infra/rate/5xx. Permanent = bad request
  * (model not found, deprecated, invalid params, moderation, prompt too long) — never retry those.
  */
-export function isTransient(err: unknown): boolean {
-  const msg = String((err as Error)?.message ?? err).toLowerCase();
+export function errorMessage(cause: unknown): string {
+  if (cause instanceof Error) return cause.message;
+  if (cause instanceof Object && "message" in cause) return String(cause.message);
+  return String(cause);
+}
+
+export function isTransient(cause: unknown): boolean {
+  const msg = errorMessage(cause).toLowerCase();
   if (/\bnot found\b|deprecated|invalid|unsupported|required value|moderation|too long|context length|\b40[0-46]\b/.test(msg)) {
     return false;
   }

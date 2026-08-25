@@ -87,7 +87,7 @@ function teardownConn() {
   synthBuf = "";
 }
 
-function labelFor(catalog: CatalogModel[], id: string): { label: string; provider: string } {
+function labelFor(catalog: CatalogModel[], id: string) {
   const m = catalog.find((x) => x.id === id);
   if (m) return { label: m.name, provider: m.provider };
   const slash = id.replace(/^@cf\//, "").indexOf("/");
@@ -135,7 +135,7 @@ export const useSynthesis = create<SynthesisStore>((set, get) => {
             total: msg.total,
             panels: {
               ...s.panels,
-              [msg.model]: { ...meta, model: msg.model, state: msg.state } as PanelView,
+              [msg.model]: { ...meta, model: msg.model, state: msg.state },
             },
           };
         });
@@ -267,6 +267,7 @@ export const useSynthesis = create<SynthesisStore>((set, get) => {
       ws.onopen = () => ws.send(JSON.stringify({ t: "start", config }));
       ws.onmessage = (e) => {
         try {
+          // SAFETY: frames come only from our own DO, which serialises ServerMessage in send/broadcast.
           apply(JSON.parse(e.data) as ServerMessage);
         } catch {
           /* ignore malformed frame */
@@ -340,6 +341,7 @@ export const useSynthesis = create<SynthesisStore>((set, get) => {
       ws.onopen = () => ws.send(JSON.stringify({ t: "subscribe" }));
       ws.onmessage = (e) => {
         try {
+          // SAFETY: frames come only from our own DO, which serialises ServerMessage in send/broadcast.
           apply(JSON.parse(e.data) as ServerMessage);
         } catch {
           /* ignore malformed frame */

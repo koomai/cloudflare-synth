@@ -31,6 +31,14 @@ export interface RunConfig {
   preset: "quality" | "budget" | "custom";
 }
 
+export type PresetConfig = Omit<RunConfig, "prompt" | "webSearch" | "preset">;
+
+/** Curated model selections offered by the server. */
+export interface Presets {
+  quality: PresetConfig;
+  budget: PresetConfig;
+}
+
 /** Counts that drive the Step-2 analysis cards. Derived from array lengths, never from the model. */
 export interface AnalysisCounts {
   agreement: number;

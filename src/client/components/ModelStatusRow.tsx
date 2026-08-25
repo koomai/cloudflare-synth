@@ -3,13 +3,13 @@ import { CaretRight, CheckCircle, WarningCircle } from "@phosphor-icons/react";
 import type { PanelView } from "../lib/store";
 import { ProviderDot } from "./Avatars";
 
-const STATE_LABEL: Record<PanelView["state"], string> = {
+const STATE_LABEL = {
   waiting: "Processing",
   thinking: "Thinking",
   generating: "Generating",
   complete: "Complete",
   failed: "Failed",
-};
+} satisfies Record<PanelView["state"], string>;
 
 export function ModelStatusRow({ panel, onClick }: { panel: PanelView; onClick: () => void }) {
   const active = panel.state === "waiting" || panel.state === "thinking" || panel.state === "generating";

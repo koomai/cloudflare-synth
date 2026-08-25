@@ -9,8 +9,12 @@ import type {
   RunSnapshot,
   RunSummary,
 } from "../../shared/protocol";
-import { countsOf, EMPTY_ANALYSIS } from "./schema";
+import { countsOf, EMPTY_ANALYSIS, parseAnalysis } from "./schema";
 import type { PanelResult } from "./prompts";
+
+function presetOf(value: string | null): RunConfig["preset"] {
+  return value === "quality" || value === "budget" ? value : "custom";
+}
 
 async function r2Put(env: Env, key: string, body: string) {
   try {
@@ -160,7 +164,7 @@ export async function listRuns(env: Env): Promise<RunSummary[]> {
       id: r.id,
       title: r.title ?? "",
       promptPreview: r.prompt_preview ?? "",
-      preset: (r.preset as RunSummary["preset"]) ?? "custom",
+      preset: presetOf(r.preset),
       panelCount: r.panel_count,
       createdAt: r.created_at ?? 0,
       status: r.status === "running" ? "running" : "complete",
@@ -205,12 +209,7 @@ export async function loadRun(env: Env, runId: string): Promise<RunSnapshot | nu
       ...(panelRows ?? []).map((p) => r2GetText(env, p.body_r2_key)),
     ]);
 
-    let analysis: AnalysisData = EMPTY_ANALYSIS;
-    try {
-      if (analysisRaw) analysis = { ...EMPTY_ANALYSIS, ...(JSON.parse(analysisRaw) as AnalysisData) };
-    } catch {
-      /* keep empty */
-    }
+    const analysis = (analysisRaw && parseAnalysis(analysisRaw)) || EMPTY_ANALYSIS;
 
     const panels = (panelRows ?? []).map((p, i) => ({
       model: p.model,
@@ -226,7 +225,7 @@ export async function loadRun(env: Env, runId: string): Promise<RunSnapshot | nu
       judgeModel: row.judge_model ?? "",
       synthesiserModel: row.fuser_model ?? "",
       webSearch: row.web_search === 1,
-      preset: (row.preset as RunConfig["preset"]) ?? "custom",
+      preset: presetOf(row.preset),
     };
 
     return { runId, config, panels, analysis, counts, synthesis };

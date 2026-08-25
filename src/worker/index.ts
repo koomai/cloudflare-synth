@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import type { Env } from "./env";
 import { getCatalog, PRESETS } from "./lib/models";
 import { listRuns, loadRun, renameRun, deleteRun } from "./lib/persist";
@@ -11,6 +12,8 @@ const app = new Hono<{ Bindings: Env }>();
 // inject arbitrary strings into R2 keys / the DO name via the path.
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isRunId = (id: string) => RUN_ID.test(id);
+
+const RenameBody = z.object({ title: z.string().catch("") });
 
 // WebSocket upgrades bypass CORS, so a foreign page could otherwise open one and bill the account.
 // Browsers always send Origin; non-browser clients (e.g. the smoke test) omit it and are allowed.
@@ -48,8 +51,8 @@ app.get("/api/runs/:runId", async (c) => {
 app.patch("/api/runs/:runId", async (c) => {
   const runId = c.req.param("runId");
   if (!isRunId(runId)) return c.json({ error: "not found" }, 404);
-  const { title } = (await c.req.json().catch(() => ({}))) as { title?: string };
-  await renameRun(c.env, runId, title ?? "");
+  const body = RenameBody.safeParse(await c.req.json().catch(() => ({})));
+  await renameRun(c.env, runId, body.success ? body.data.title : "");
   return c.json({ ok: true });
 });
 
