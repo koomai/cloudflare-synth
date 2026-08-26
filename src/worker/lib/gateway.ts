@@ -15,6 +15,8 @@
 //   - everything else      -> `max_tokens`.
 //   - Streaming may emit non-string delta content -> always coerce to string.
 
+import { z } from "zod";
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -34,12 +36,6 @@ export interface GatewayEnv {
 }
 
 const DEFAULT_MAX_TOKENS = 4096;
-
-export function providerOf(model: string): string {
-  if (model.startsWith("@cf/")) return "workers-ai";
-  const slash = model.indexOf("/");
-  return slash === -1 ? "unknown" : model.slice(0, slash);
-}
 
 function isGoogle(model: string) {
   return model.startsWith("google/");
@@ -87,21 +83,33 @@ function buildInputs(model: string, messages: ChatMessage[], opts: GenOptions): 
   return inputs;
 }
 
+const WithMessage = z.object({ message: z.string() }).partial();
+// The /ai/run envelope ({ error: [{ message }] } or { errors: [...] }) and the OpenAI shape ({ error: { message } }).
+const ErrorEnvelope = z
+  .object({
+    error: z.union([z.array(WithMessage), WithMessage]),
+    errors: z.array(WithMessage),
+    message: z.string(),
+  })
+  .partial();
+
+function envelopeMessage(txt: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(txt);
+  } catch {
+    return undefined;
+  }
+  const env = ErrorEnvelope.safeParse(parsed);
+  if (!env.success) return undefined;
+  const { error, errors, message } = env.data;
+  return (Array.isArray(error) ? error[0]?.message : error?.message) ?? errors?.[0]?.message ?? message;
+}
+
 async function readError(res: Response): Promise<string> {
   try {
     const txt = await res.text();
-    try {
-      const j = JSON.parse(txt);
-      // Handle the /ai/run error envelope ({error:[{message}], message}) and the OpenAI shape.
-      const msg =
-        (Array.isArray(j?.error) ? j.error[0]?.message : j?.error?.message) ??
-        j?.errors?.[0]?.message ??
-        j?.message;
-      if (msg) return String(msg);
-    } catch {
-      /* not json */
-    }
-    return txt.slice(0, 300) || `HTTP ${res.status}`;
+    return envelopeMessage(txt) || txt.slice(0, 300) || `HTTP ${res.status}`;
   } catch {
     return `HTTP ${res.status}`;
   }
@@ -166,14 +174,22 @@ function makeThinkStripper() {
   };
 }
 
-/** Pull the text delta out of one SSE event, accepting either provider chunk shape. */
-function deltaText(json: any): string {
-  // OpenAI-compat: { choices: [{ delta: { content } }] }
-  const compat = json?.choices?.[0]?.delta?.content;
+// OpenAI-compat chunks carry { choices: [{ delta: { content } }] }; Anthropic-native ones carry
+// { type: "content_block_delta", delta: { type: "text_delta", text } }. Delta content may be non-string.
+const SseChunk = z
+  .object({
+    choices: z.array(z.object({ delta: z.object({ content: z.unknown() }).partial().optional() })),
+    type: z.string(),
+    delta: z.object({ type: z.string(), text: z.unknown() }).partial(),
+  })
+  .partial();
+type SseChunk = z.infer<typeof SseChunk>;
+
+function deltaText(chunk: SseChunk): string {
+  const compat = chunk.choices?.[0]?.delta?.content;
   if (compat !== undefined && compat !== null && compat !== "") return String(compat);
-  // Anthropic-native: { type: "content_block_delta", delta: { type: "text_delta", text } }
-  if (json?.type === "content_block_delta" && json?.delta?.type === "text_delta" && json.delta.text) {
-    return String(json.delta.text);
+  if (chunk.type === "content_block_delta" && chunk.delta?.type === "text_delta" && chunk.delta.text) {
+    return String(chunk.delta.text);
   }
   return "";
 }
@@ -221,13 +237,15 @@ export async function* streamChat(
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
       if (!data || data === "[DONE]") continue;
-      let json: any;
+      let frame: unknown;
       try {
-        json = JSON.parse(data);
+        frame = JSON.parse(data);
       } catch {
         continue;
       }
-      const text = deltaText(json);
+      const chunk = SseChunk.safeParse(frame);
+      if (!chunk.success) continue;
+      const text = deltaText(chunk.data);
       if (text) {
         const emit = stripper.push(text);
         if (emit) yield emit;
@@ -252,10 +270,6 @@ export async function completeChat(
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/**
- * Is this error worth retrying? Transient = infra/rate/5xx. Permanent = bad request
- * (model not found, deprecated, invalid params, moderation, prompt too long) — never retry those.
- */
 export function errorMessage(cause: unknown): string {
   if (cause instanceof Error) return cause.message;
   if (cause instanceof Object && "message" in cause) return String(cause.message);

@@ -44,6 +44,8 @@ const THIRD_PARTY: CatalogModel[] = [
   { id: "alibaba/qwen3-max", name: "Qwen3 Max", provider: "Alibaba", billing: "unified" },
 ];
 
+const THIRD_PARTY_BY_ID = new Map(THIRD_PARTY.map((m) => [m.id, m]));
+
 function prettyWorkersAiName(id: string) {
   // "@cf/meta/llama-3.3-70b-instruct-fp8-fast" -> provider Meta, name "Llama 3.3 70B …"
   const rest = id.replace(/^@cf\//, "");
@@ -70,9 +72,9 @@ async function fetchWorkersAiModels(env: GatewayEnv): Promise<CatalogModel[]> {
       .map((m) => m.name)
       .filter((id) => id.startsWith("@cf/"))
       .filter((id) => !EXCLUDED_MODELS.test(id))
-      .map((id) => {
+      .map((id): CatalogModel => {
         const { name, provider } = prettyWorkersAiName(id);
-        return { id, name, provider, billing: "workers-ai" as const };
+        return { id, name, provider, billing: "workers-ai" };
       });
   } catch {
     return [];
@@ -81,7 +83,7 @@ async function fetchWorkersAiModels(env: GatewayEnv): Promise<CatalogModel[]> {
 
 /** Human label for a model id, without any network call (for the DO / judge / UI). */
 export function displayName(id: string): string {
-  const known = THIRD_PARTY.find((m) => m.id === id);
+  const known = THIRD_PARTY_BY_ID.get(id);
   if (known) return known.name;
   if (id.startsWith("@cf/")) {
     const { name, provider } = prettyWorkersAiName(id);

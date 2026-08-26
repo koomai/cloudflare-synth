@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { isRunId } from "../shared/protocol";
 import type { Env } from "./env";
 import { getCatalog, PRESETS } from "./lib/models";
 import { listRuns, loadRun, renameRun, deleteRun } from "./lib/persist";
@@ -7,11 +8,6 @@ import { listRuns, loadRun, renameRun, deleteRun } from "./lib/persist";
 export { SynthesisRun } from "./do/SynthesisRun";
 
 const app = new Hono<{ Bindings: Env }>();
-
-// Run ids are server-minted UUIDs (crypto.randomUUID). Reject anything else so a client can't
-// inject arbitrary strings into R2 keys / the DO name via the path.
-const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isRunId = (id: string) => RUN_ID.test(id);
 
 const RenameBody = z.object({ title: z.string().catch("") });
 

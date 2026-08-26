@@ -1,5 +1,13 @@
 // Wire protocol + shared domain types, imported by both the Worker (DO) and the React client.
 
+export type Preset = "quality" | "budget" | "custom";
+
+export type RunId = string & { readonly __brand: "RunId" };
+
+// Run ids are server-minted UUIDs; anything else must not reach R2 keys or the DO name.
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isRunId = (id: string): id is RunId => RUN_ID.test(id);
+
 export type RunStep = "sources" | "analysis" | "result" | "complete" | "error";
 
 export type PanelState =
@@ -28,16 +36,13 @@ export interface RunConfig {
   judgeModel: string;
   synthesiserModel: string;
   webSearch: boolean;
-  preset: "quality" | "budget" | "custom";
+  preset: Preset;
 }
 
-export type PresetConfig = Omit<RunConfig, "prompt" | "webSearch" | "preset">;
+export type PresetConfig = Pick<RunConfig, "panelModels" | "judgeModel" | "synthesiserModel">;
 
 /** Curated model selections offered by the server. */
-export interface Presets {
-  quality: PresetConfig;
-  budget: PresetConfig;
-}
+export type Presets = Record<Exclude<Preset, "custom">, PresetConfig>;
 
 /** Counts that drive the Step-2 analysis cards. Derived from array lengths, never from the model. */
 export interface AnalysisCounts {
@@ -62,7 +67,7 @@ export interface RunSummary {
   /** User-set or auto-generated title; empty if neither. */
   title: string;
   promptPreview: string;
-  preset: "quality" | "budget" | "custom";
+  preset: Preset;
   panelCount: number;
   createdAt: number;
   /** "running" = still in-flight (resume via WebSocket); "complete" = persisted. */

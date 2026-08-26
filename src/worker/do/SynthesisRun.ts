@@ -5,6 +5,7 @@ import {
   type ClientMessage,
   type ServerMessage,
   type RunConfig,
+  type RunId,
   type RunStep,
   type AnalysisData,
   type AnalysisCounts,
@@ -13,6 +14,7 @@ import {
   MIN_PANELISTS,
   MAX_PANELISTS,
   MAX_PROMPT_CHARS,
+  isRunId,
 } from "../../shared/protocol";
 import { streamChat, completeChat, withRetry, isTransient, errorMessage } from "../lib/gateway";
 import { displayName } from "../lib/models";
@@ -65,13 +67,16 @@ const RunConfigSchema = z.object({
   synthesiserModel: z.string().catch(""),
   webSearch: z.boolean().catch(false),
   preset: z.enum(["quality", "budget", "custom"]).catch("custom"),
-});
+}) satisfies z.ZodType<RunConfig>;
 
 const ClientMessageSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("start"), config: RunConfigSchema }),
   z.object({ t: z.literal("subscribe") }),
   z.object({ t: z.literal("ping") }),
-]);
+]) satisfies z.ZodType<ClientMessage>;
+
+// Survives hibernation, unlike instance fields: the run id rides on the socket itself.
+const SocketAttachment = z.object({ runId: z.string().refine(isRunId) });
 
 /**
  * One Durable Object per synthesis run. Owns the live state, the WebSocket hub (hibernatable),
@@ -87,7 +92,7 @@ export class SynthesisRun extends DurableObject<Env> {
   private total = 0;
   // The client-minted run id (the DO's idFromName key). Used for persistence + metadata so the
   // stored id matches what the client uses to reconnect — NOT ctx.id (the hashed DO id).
-  private clientRunId = "";
+  private clientRunId?: RunId;
 
   // ---- Live snapshot state (for reconnecting clients) ----
   private liveConfig?: RunConfig;
@@ -106,12 +111,14 @@ export class SynthesisRun extends DurableObject<Env> {
       return new Response("Expected WebSocket", { status: 426 });
     }
     // The run id is the last path segment (/ws/:runId) — the name used in idFromName.
-    const seg = new URL(request.url).pathname.split("/").pop();
-    if (seg) this.clientRunId = decodeURIComponent(seg);
+    const seg = decodeURIComponent(new URL(request.url).pathname.split("/").pop() ?? "");
+    if (!isRunId(seg)) return new Response("Bad run id", { status: 400 });
+    this.clientRunId = seg;
     const pair = new WebSocketPair();
     // Hibernatable: the in-flight pipeline fetch keeps the DO awake during a run; once the run
     // is done the DO can hibernate while the user keeps the tab open.
     this.ctx.acceptWebSocket(pair[1]);
+    pair[1].serializeAttachment({ runId: seg });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -123,10 +130,20 @@ export class SynthesisRun extends DurableObject<Env> {
       return;
     }
     const decoded = ClientMessageSchema.safeParse(frame);
-    if (!decoded.success) return;
+    if (!decoded.success) {
+      this.send(ws, { t: "run.error", error: "Malformed message." });
+      return;
+    }
     const msg: ClientMessage = decoded.data;
+    const attachment = SocketAttachment.safeParse(ws.deserializeAttachment());
+    const runId = this.clientRunId ?? (attachment.success ? attachment.data.runId : undefined);
+    this.clientRunId = runId;
     if (msg.t === "start") {
       if (!this.started) {
+        if (!runId) {
+          this.send(ws, { t: "run.error", error: "Run id missing." });
+          return;
+        }
         let config: RunConfig;
         try {
           config = validateConfig(msg.config);
@@ -138,7 +155,7 @@ export class SynthesisRun extends DurableObject<Env> {
         this.started = true;
         // waitUntil keeps the DO (and its in-memory snapshot) alive for the whole run even after
         // every WebSocket disconnects — so the run keeps going and a reconnecting client can resume.
-        this.ctx.waitUntil(this.runSynthesis(config).catch((e) => this.fail(errorMessage(e))));
+        this.ctx.waitUntil(this.runSynthesis(runId, config).catch((e) => this.fail(errorMessage(e))));
       } else {
         // A second "start" on an already-running DO is treated as a resubscribe.
         this.sendSnapshot(ws);
@@ -175,12 +192,15 @@ export class SynthesisRun extends DurableObject<Env> {
     }
   }
 
-  private snapshot(): LiveSnapshot {
+  private snapshot(config: RunConfig): LiveSnapshot {
     return {
-      config: this.liveConfig!,
+      config,
       step: this.step,
       phase: this.phase,
-      panels: this.order.map((id) => this.panels.get(id)!).filter(Boolean),
+      panels: this.order.flatMap((id) => {
+        const panel = this.panels.get(id);
+        return panel ? [panel] : [];
+      }),
       done: this.done,
       total: this.total,
       analysis: this.analysis,
@@ -192,11 +212,12 @@ export class SynthesisRun extends DurableObject<Env> {
   }
 
   private sendSnapshot(ws: WebSocket) {
-    if (!this.liveConfig) {
+    const config = this.liveConfig;
+    if (!config) {
       this.send(ws, { t: "run.notlive" });
       return;
     }
-    this.send(ws, { t: "run.snapshot", snapshot: this.snapshot() });
+    this.send(ws, { t: "run.snapshot", snapshot: this.snapshot(config) });
   }
 
   private setStep(step: RunStep) {
@@ -223,12 +244,11 @@ export class SynthesisRun extends DurableObject<Env> {
     this.errorMsg = error;
     this.broadcast({ t: "run.error", error });
     this.setStep("error");
-    void discardRun(this.env, this.clientRunId || this.ctx.id.toString());
+    if (this.clientRunId) void discardRun(this.env, this.clientRunId);
   }
 
-  private async runSynthesis(config: RunConfig) {
+  private async runSynthesis(runId: RunId, config: RunConfig) {
     const startedAt = Date.now();
-    const runId = this.clientRunId || this.ctx.id.toString();
     this.liveConfig = config;
     this.total = config.panelModels.length;
     this.done = 0;

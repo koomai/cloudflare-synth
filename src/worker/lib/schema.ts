@@ -24,9 +24,7 @@ export const AnalysisSchema = z.object({
     .array(z.object({ insight: z.string(), model: z.string() }))
     .default([]),
   blindSpots: z.array(z.object({ gap: z.string() })).default([]),
-});
-
-export type Analysis = z.infer<typeof AnalysisSchema>;
+}) satisfies z.ZodType<AnalysisData>;
 
 export function countsOf(a: AnalysisData): AnalysisCounts {
   return {
@@ -122,8 +120,7 @@ export function parseAnalysis(raw: string): AnalysisData | null {
   const json = extractJson(raw) ?? salvageJson(raw);
   if (!json) return null;
   try {
-    const parsed = AnalysisSchema.parse(JSON.parse(json));
-    return { ...EMPTY_ANALYSIS, ...parsed };
+    return AnalysisSchema.parse(JSON.parse(json));
   } catch {
     return null;
   }
