@@ -90,8 +90,9 @@ function teardownConn() {
 function labelFor(catalog: CatalogModel[], id: string) {
   const m = catalog.find((x) => x.id === id);
   if (m) return { label: m.name, provider: m.provider };
-  const slash = id.replace(/^@cf\//, "").indexOf("/");
-  return { label: id, provider: slash === -1 ? "" : id.split("/")[0] ?? "" };
+  const rest = id.replace(/^@cf\//, "");
+  const slash = rest.indexOf("/");
+  return { label: rest.slice(slash + 1) || id, provider: slash === -1 ? "" : rest.slice(0, slash) };
 }
 
 export const useSynthesis = create<SynthesisStore>((set, get) => {

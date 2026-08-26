@@ -30,15 +30,21 @@ export function ModelPicker({ catalog, selected, multi, max = 5, triggerLabel, o
   }, [open]);
 
   const groups = useMemo(() => {
-    const filtered = catalog.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q.toLowerCase()) ||
-        m.provider.toLowerCase().includes(q.toLowerCase()) ||
-        m.id.toLowerCase().includes(q.toLowerCase()),
-    );
-    const by: Record<string, CatalogModel[]> = {};
-    for (const m of filtered) (by[m.provider] ??= []).push(m);
-    return Object.entries(by).sort((a, b) => a[0].localeCompare(b[0]));
+    const needle = q.toLowerCase();
+    const by = new Map<string, CatalogModel[]>();
+    for (const m of catalog) {
+      if (
+        !m.name.toLowerCase().includes(needle) &&
+        !m.provider.toLowerCase().includes(needle) &&
+        !m.id.toLowerCase().includes(needle)
+      ) {
+        continue;
+      }
+      const group = by.get(m.provider);
+      if (group) group.push(m);
+      else by.set(m.provider, [m]);
+    }
+    return [...by.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [catalog, q]);
 
   function toggle(id: string) {

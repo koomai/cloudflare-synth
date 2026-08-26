@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Tabs } from "@cloudflare/kumo/components/tabs";
 import { Globe, ArrowUp, X } from "@phosphor-icons/react";
 import { ModelPicker } from "./ModelPicker";
@@ -26,8 +26,9 @@ export function NewSynthesis({ catalog, presets }: { catalog: CatalogModel[]; pr
   const [custom, setCustom] = useState<Selection>(EMPTY_CUSTOM);
   const [prompt, setPrompt] = useState("");
 
-  const nameOf = (id: string) => catalog.find((m) => m.id === id)?.name ?? id;
-  const provOf = (id: string) => catalog.find((m) => m.id === id)?.provider ?? "";
+  const byId = useMemo(() => new Map(catalog.map((m) => [m.id, m])), [catalog]);
+  const nameOf = (id: string) => byId.get(id)?.name ?? id;
+  const provOf = (id: string) => byId.get(id)?.provider ?? "";
 
   // The selection currently shown: a preset's models, or the custom set.
   const view: Selection =

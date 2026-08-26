@@ -1,20 +1,20 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useRoute } from "wouter";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { Sparkle } from "@phosphor-icons/react";
 import { fetchCatalog } from "./lib/api";
 import { useSynthesis } from "./lib/store";
 import { NewSynthesis } from "./components/NewSynthesis";
-import { RunView } from "./components/RunView";
-import type { Presets } from "../shared/protocol";
 import { Sidebar } from "./components/Sidebar";
-import type { CatalogModel } from "../shared/protocol";
+import type { Presets } from "../shared/protocol";
+
+const RunView = lazy(() => import("./components/RunView").then((m) => ({ default: m.RunView })));
 
 export function App() {
   const phase = useSynthesis((s) => s.phase);
+  const catalog = useSynthesis((s) => s.catalog);
   const setCatalog = useSynthesis((s) => s.setCatalog);
   const loadHistory = useSynthesis((s) => s.loadHistory);
-  const [catalog, setLocalCatalog] = useState<CatalogModel[] | null>(null);
   const [presets, setPresets] = useState<Presets | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -29,7 +29,6 @@ export function App() {
     fetchCatalog()
       .then(({ models, presets }) => {
         if (cancelled) return;
-        setLocalCatalog(models);
         setPresets(presets);
         setCatalog(models);
       })
@@ -53,6 +52,12 @@ export function App() {
     }
   }, [routeId, historyLoaded]);
 
+  const loading = (
+    <div className="flex items-center justify-center gap-3 pt-32 text-kumo-subtle">
+      <Loader /> Loading…
+    </div>
+  );
+
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center gap-2 border-b border-kumo-line bg-kumo-base/80 px-4 backdrop-blur">
@@ -70,15 +75,16 @@ export function App() {
             </div>
           )}
 
-          {!error && (!catalog || !presets) && (
-            <div className="flex items-center justify-center gap-3 pt-32 text-kumo-subtle">
-              <Loader /> Loading model catalog…
-            </div>
-          )}
+          {!error && !presets && loading}
 
-          {catalog &&
-            presets &&
-            (phase === "idle" ? <NewSynthesis catalog={catalog} presets={presets} /> : <RunView />)}
+          {presets &&
+            (phase === "idle" ? (
+              <NewSynthesis catalog={catalog} presets={presets} />
+            ) : (
+              <Suspense fallback={loading}>
+                <RunView />
+              </Suspense>
+            ))}
         </main>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { SidebarSimple, Plus, DotsThree, PencilSimple, Trash } from "@phosphor-icons/react";
 import { Dialog } from "@cloudflare/kumo/components/dialog";
@@ -7,8 +7,8 @@ import { useSynthesis } from "../lib/store";
 import { pathForRun } from "../lib/route";
 import type { RunSummary } from "../../shared/protocol";
 
-function RunRow({ run }: { run: RunSummary }) {
-  const activeRunId = useSynthesis((s) => s.activeRunId);
+const RunRow = memo(function RunRow({ run }: { run: RunSummary }) {
+  const active = useSynthesis((s) => s.activeRunId === run.id);
   const [, navigate] = useLocation();
   const renameRun = useSynthesis((s) => s.renameRun);
   const deleteRun = useSynthesis((s) => s.deleteRun);
@@ -19,7 +19,6 @@ function RunRow({ run }: { run: RunSummary }) {
   const rowRef = useRef<HTMLDivElement>(null);
 
   const label = run.title || run.promptPreview || "Untitled run";
-  const active = run.id === activeRunId;
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -104,7 +103,8 @@ function RunRow({ run }: { run: RunSummary }) {
         </div>
       )}
 
-      <Dialog.Root role="alertdialog" open={confirmOpen} onOpenChange={setConfirmOpen}>
+      {confirmOpen && (
+        <Dialog.Root role="alertdialog" open onOpenChange={setConfirmOpen}>
         <Dialog className="p-6">
           <Dialog.Title className="text-lg font-semibold text-kumo-default">Delete this run?</Dialog.Title>
           <Dialog.Description className="mt-2 text-sm/6 text-kumo-subtle">
@@ -118,10 +118,11 @@ function RunRow({ run }: { run: RunSummary }) {
             </Button>
           </div>
         </Dialog>
-      </Dialog.Root>
+        </Dialog.Root>
+      )}
     </div>
   );
-}
+});
 
 export function Sidebar({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const history = useSynthesis((s) => s.history);

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Loader } from "@cloudflare/kumo/components/loader";
 import { CaretRight, CheckCircle, WarningCircle } from "@phosphor-icons/react";
 import type { PanelView } from "../lib/store";
@@ -11,14 +12,22 @@ const STATE_LABEL = {
   failed: "Failed",
 } satisfies Record<PanelView["state"], string>;
 
-export function ModelStatusRow({ panel, onClick }: { panel: PanelView; onClick: () => void }) {
+export const ModelStatusRow = memo(function ModelStatusRow({
+  panel,
+  index,
+  onOpen,
+}: {
+  panel: PanelView;
+  index: number;
+  onOpen: (index: number) => void;
+}) {
   const active = panel.state === "waiting" || panel.state === "thinking" || panel.state === "generating";
   const clickable = panel.text.length > 0 || panel.state === "complete";
 
   return (
     <button
       type="button"
-      onClick={clickable ? onClick : undefined}
+      onClick={clickable ? () => onOpen(index) : undefined}
       className={`flex w-full items-center gap-3 rounded-xl border border-kumo-line bg-kumo-base px-4 py-3 text-left transition-colors ${
         clickable ? "hover:bg-kumo-fill" : "cursor-default"
       }`}
@@ -39,4 +48,4 @@ export function ModelStatusRow({ panel, onClick }: { panel: PanelView; onClick: 
       {clickable && <CaretRight size={16} className="flex-none opacity-40" />}
     </button>
   );
-}
+});
