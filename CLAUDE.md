@@ -20,14 +20,14 @@ npm run cf-typegen           # regenerate worker-configuration.d.ts after editin
 node scripts/test-run.mjs    # end-to-end smoke test driving a full run over the WebSocket protocol
 ```
 
-Dev server runs at http://localhost:5173. Repo is one-click deployable via the **Deploy to Cloudflare button** (provisions D1/R2/Workers AI, injects the D1 id; the `deploy` script applies migrations). For a manual/author deploy, the target account comes from `CLOUDFLARE_ACCOUNT_ID` (gitignored `.env`) since the token can see multiple accounts.
+Dev server runs at http://localhost:5173. Repo is one-click deployable via the **Deploy to Cloudflare button** (provisions D1/R2/Workers AI, injects the D1 id; the `deploy` script applies migrations). For a manual deploy, set `CLOUDFLARE_ACCOUNT_ID` in a gitignored `.env` if wrangler needs an explicit target account.
 
 ## Config & secrets
 
 **There are no secrets.** The `env.AI` binding authenticates via the account — no API token, no account id to manage.
 
 - **`wrangler.jsonc` is committed and minimal** (one-click deployable): bindings only (ASSETS, SYNTHESIS_RUN, DB, BLOBS, `ai` with `remote: true`), **no `vars`, no `account_id`**. `d1_databases[].database_id` is a placeholder (`00000000-…`) — the **Deploy to Cloudflare button** provisions D1/R2/Workers AI and injects the real id. No `.example` file anymore; the committed config *is* the template.
-- **`.env`** (gitignored) — `CLOUDFLARE_ACCOUNT_ID` for the wrangler CLI's deploy/dev account selection (auto-loaded; needed because the token can see multiple accounts).
+- **`.env`** (gitignored) — `CLOUDFLARE_ACCOUNT_ID` for the wrangler CLI's deploy/dev account selection (auto-loaded; only needed when wrangler cannot infer the account).
 - **No `.dev.vars`** — nothing secret runs locally.
 - **Maintaining the author's own deployed instance:** since the committed `database_id` is a placeholder, a manual `npm run deploy` would target it. Keep your real id locally without committing via `git update-index --skip-worktree wrangler.jsonc`.
 
